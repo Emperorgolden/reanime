@@ -13,7 +13,7 @@
   "quality": "1080p",
   "baseUrl": "https://reanime.cz/",
   "searchBaseUrl": "https://reanime.cz/search?q=%s",
-  "scriptUrl": "https://raw.githubusercontent.com/Emperorgolden/reanime/main/reanime/reanime.json",
+  "scriptUrl": "https://raw.githubusercontent.com/Emperorgolden/reanime/main/reanime/reanime.js"
   "type": "anime",
   "asyncJS": true,
   "softsub": true,
