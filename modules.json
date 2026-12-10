@@ -1,0 +1,21 @@
+{
+  "repo": "https://raw.githubusercontent.com/Emperorgolden/Golden-AnimePahe",
+  "modules": [
+    {
+      "id": "animepahe",
+      "name": "Golden AnimePahe",
+      "category": "anime",
+      "branch": "main",
+      "manifestUrl": "https://raw.githubusercontent.com/Emperorgolden/Golden-AnimePahe/main/animepahe/animepahe.json",
+      "sampleQuery": "one piece"
+    },
+    {
+      "id": "reanime",
+      "name": "Golden Re:Anime",
+      "category": "anime",
+      "branch": "main",
+      "manifestUrl": "https://raw.githubusercontent.com/Emperorgolden/Golden-AnimePahe/main/reanime/reanime.json",
+      "sampleQuery": "undead unluck"
+    }
+  ]
+}
