@@ -1,0 +1,23 @@
+{
+  "sourceName": "Golden Re:Anime",
+  "iconUrl": "https://reanime.cz/logo-480.png",
+  "author": {
+    "name": "Golden",
+    "icon": "https://github.com/Emperorgolden.png",
+    "url": "https://github.com/Emperorgolden"
+  },
+  "description": "Re:Anime (reanime.cz) source with SUB/DUB support for AnymeX and Sora.",
+  "version": "1.0.0",
+  "language": "English (DUB/SUB)",
+  "streamType": "MKV/MP4/HLS",
+  "quality": "1080p",
+  "baseUrl": "https://reanime.cz/",
+  "searchBaseUrl": "https://reanime.cz/search?q=%s",
+  "scriptUrl": "https://raw.githubusercontent.com/Emperorgolden/Golden-AnimePahe/main/reanime/reanime.js",
+  "type": "anime",
+  "asyncJS": true,
+  "softsub": true,
+  "downloadSupport": true,
+  "supportsAnymex": true,
+  "supportsSora": true
+}
