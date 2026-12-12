@@ -420,10 +420,9 @@ async function extractEpisodes(url) {
                 if (seenNumbers[epKey]) continue;
                 seenNumbers[epKey] = true;
 
-                // Prefer DUB in canonical episode link when dubbed is available; extractStreamUrl returns all DUB & SUB servers
-                const preferredLang = ep.dubbed ? "dub" : "sub";
+                // Emit canonical episode URL without locking lang so extractStreamUrl exposes both SUB and DUB groups
                 episodes.push({
-                    href: REANIME_BASE + "/watch/" + animeId + "?ep=" + encodeURIComponent(epKey) + "&lang=" + preferredLang,
+                    href: REANIME_BASE + "/watch/" + animeId + "?ep=" + encodeURIComponent(epKey),
                     number: isNaN(num) ? (offset + i + 1) : num
                 });
             }
@@ -459,87 +458,50 @@ function parseFlixCloudUrl(embedUrl) {
 }
 
 /**
- * Extract subtitles and audio_type from FlixCloud /e/<accessId> HTML
+ * Extract subtitles, audio_type, and default_audio_track from FlixCloud /e/<accessId>/__data.json
  */
-async function fetchFlixCloudEmbedMeta(accessId, query) {
-    const out = { subtitles: [], audioType: "" };
+async function fetchFlixCloudEmbedMeta(accessId, query, isDub) {
+    const out = { subtitles: [], audioType: "", defaultAudioTrack: null, videoTitle: "" };
     try {
-        const embedUrl = FLIXCLOUD_BASE + "/e/" + accessId + (query || "");
-        const res = await soraFetch(embedUrl, {
+        let q = query || "";
+        if (isDub && q.indexOf("a=1") === -1) {
+            q = q ? (q + "&a=1") : "?a=1";
+        }
+        const dataUrl = FLIXCLOUD_BASE + "/e/" + accessId + "/__data.json" + q;
+        const res = await soraFetch(dataUrl, {
             headers: {
                 "User-Agent": DEFAULT_HEADERS["User-Agent"],
-                "Accept": "text/html,application/xhtml+xml,*/*",
+                "Accept": "application/json",
                 "Referer": REANIME_BASE + "/"
             }
         });
-        if (!res.ok) return out;
-        const html = await res.text();
-        if (!html) return out;
-
-        const audioMatch = html.match(/audio_type:\s*"([^"]+)"/);
-        if (audioMatch && audioMatch[1]) {
-            out.audioType = audioMatch[1].toLowerCase();
-        }
-
-        const subsIdx = html.indexOf("subtitles:[");
-        if (subsIdx !== -1) {
-            const start = html.indexOf("[", subsIdx);
-            let depth = 0;
-            let inStr = false;
-            let esc = false;
-            let end = -1;
-            for (let i = start; i < html.length; i++) {
-                const ch = html[i];
-                if (esc) { esc = false; continue; }
-                if (ch === "\\") { esc = true; continue; }
-                if (ch === "\"") { inStr = !inStr; continue; }
-                if (inStr) continue;
-                if (ch === "[") depth++;
-                else if (ch === "]") {
-                    depth--;
-                    if (depth === 0) {
-                        end = i + 1;
-                        break;
-                    }
-                }
-            }
-            if (end > start) {
-                const rawArr = html.slice(start, end);
-                // Convert unquoted JS object keys to valid JSON keys safely
-                const jsonArr = rawArr
-                    .replace(/([{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g, "$1\"$2\":");
-                try {
-                    const parsed = JSON.parse(jsonArr);
-                    if (Array.isArray(parsed)) {
-                        for (let i = 0; i < parsed.length; i++) {
-                            const s = parsed[i];
-                            if (s && typeof s.url === "string" && s.url.indexOf("http") === 0) {
-                                out.subtitles.push({
-                                    url: s.url,
-                                    language: s.language || "Unknown",
-                                    label: s.language || "Unknown",
-                                    format: s.format || "srt",
-                                    default: Boolean(s.default)
-                                });
+        if (res.ok) {
+            const payload = await res.json();
+            if (payload && Array.isArray(payload.nodes)) {
+                for (let i = payload.nodes.length - 1; i >= 0; i--) {
+                    const node = payload.nodes[i];
+                    if (node && node.type === "data" && Array.isArray(node.data)) {
+                        const decoded = decodeDevalue(node.data, 0);
+                        if (decoded && (decoded.audio_type !== undefined || decoded.subtitles !== undefined)) {
+                            out.audioType = typeof decoded.audio_type === "string" ? decoded.audio_type.toLowerCase() : "";
+                            out.defaultAudioTrack = typeof decoded.default_audio_track === "number" ? decoded.default_audio_track : null;
+                            out.videoTitle = typeof decoded.video_title === "string" ? decoded.video_title : "";
+                            if (Array.isArray(decoded.subtitles)) {
+                                for (let j = 0; j < decoded.subtitles.length; j++) {
+                                    const s = decoded.subtitles[j];
+                                    if (s && typeof s.url === "string" && s.url.indexOf("http") === 0) {
+                                        out.subtitles.push({
+                                            url: s.url,
+                                            language: s.language || "Unknown",
+                                            label: s.language || "Unknown",
+                                            format: s.format || "srt",
+                                            default: Boolean(s.default)
+                                        });
+                                    }
+                                }
                             }
+                            return out;
                         }
-                    }
-                } catch (_e) {
-                    // Fallback regex extraction per subtitle object
-                    const itemRe = /\{[^{}]*url:"(https?:[^"]+)"[^{}]*\}/g;
-                    let m;
-                    while ((m = itemRe.exec(rawArr)) !== null) {
-                        const chunk = m[0];
-                        const langM = chunk.match(/language:"([^"]+)"/);
-                        const fmtM = chunk.match(/format:"([^"]+)"/);
-                        const defM = chunk.match(/default:(true|false)/);
-                        out.subtitles.push({
-                            url: m[1],
-                            language: langM ? langM[1] : "Unknown",
-                            label: langM ? langM[1] : "Unknown",
-                            format: fmtM ? fmtM[1] : "srt",
-                            default: defM ? defM[1] === "true" : false
-                        });
                     }
                 }
             }
@@ -550,18 +512,32 @@ async function fetchFlixCloudEmbedMeta(accessId, query) {
     return out;
 }
 
+function getServerOrderRank(name) {
+    const n = (name || "").toUpperCase();
+    if (n === "HD-2") return 0;
+    if (n === "HD-1") return 1;
+    if (n === "H-SUB") return 2;
+    return 3;
+}
+
 /**
  * Resolve FlixCloud direct playable stream via /d/<accessId>/__data.json
  * (Note: /e/<accessId> HLS playlists are encrypted via custom WASM; /d/ yields direct MKV/MP4 stream URLs)
  */
-async function resolveFlixCloudServer(server, perCallCache) {
+async function resolveFlixCloudServer(server, perCallCache, sharedDualIds) {
     try {
         const parsed = parseFlixCloudUrl(server.url);
         if (!parsed) return null;
 
-        let cachedInfo = perCallCache ? perCallCache[parsed.accessId] : null;
-        if (!cachedInfo) {
-            const dataUrl = FLIXCLOUD_BASE + "/d/" + parsed.accessId + "/__data.json";
+        const serverLang = typeof server.lang === "string" ? server.lang.toLowerCase() : "";
+        const isDub = serverLang === "dub" || serverLang === "s-dub";
+        const isSub = serverLang === "sub" || serverLang === "s-sub";
+
+        // Fetch /d/<accessId>/__data.json once per accessId
+        const dKey = "d:" + parsed.accessId;
+        let dInfo = perCallCache ? perCallCache[dKey] : null;
+        if (!dInfo) {
+            const dataUrl = FLIXCLOUD_BASE + "/d/" + parsed.accessId + "/__data.json" + (parsed.query || "");
             const res = await soraFetch(dataUrl, {
                 headers: {
                     "User-Agent": DEFAULT_HEADERS["User-Agent"],
@@ -597,30 +573,42 @@ async function resolveFlixCloudServer(server, perCallCache) {
             const streamUrl = base + "/download/" + decoded.video.fileId + "?token=" + encodeURIComponent(decoded.download.token);
             if (streamUrl.indexOf("http") !== 0) return null;
 
-            const embedMeta = await fetchFlixCloudEmbedMeta(parsed.accessId, parsed.query);
-            cachedInfo = {
+            dInfo = {
                 streamUrl: streamUrl,
-                resolution: decoded.video.resolution ? String(decoded.video.resolution) : "",
-                embedMeta: embedMeta
+                resolution: decoded.video.resolution ? String(decoded.video.resolution) : ""
             };
             if (perCallCache) {
-                perCallCache[parsed.accessId] = cachedInfo;
+                perCallCache[dKey] = dInfo;
             }
         }
 
-        const serverLang = typeof server.lang === "string" ? server.lang.toLowerCase() : "";
-        let audioRank = 2; // 0 = DUB, 1 = SUB, 2 = UNKNOWN
+        // Fetch /e/<accessId>/__data.json per (accessId, query, isDub) to preserve HD-1 vs HD-2 subtitle hosts and verify audio_type
+        const eKey = "e:" + parsed.accessId + "|" + parsed.query + "|" + (isDub ? "dub" : "sub");
+        let embedMeta = perCallCache ? perCallCache[eKey] : null;
+        if (!embedMeta) {
+            embedMeta = await fetchFlixCloudEmbedMeta(parsed.accessId, parsed.query, isDub);
+            if (perCallCache) {
+                perCallCache[eKey] = embedMeta;
+            }
+        }
+
+        let audioRank = 2;
         let audioLabel = "UNKNOWN";
 
-        if (serverLang === "dub") {
-            audioRank = 0;
-            audioLabel = "English DUB";
-        } else if (serverLang === "sub") {
+        if (isDub) {
             audioRank = 1;
+            const isSharedDual = Boolean(
+                embedMeta.audioType === "dual" &&
+                sharedDualIds &&
+                sharedDualIds[parsed.accessId]
+            );
+            audioLabel = isSharedDual ? "DUB (Dual-Audio Track 2)" : "English DUB";
+        } else if (isSub) {
+            audioRank = 0;
             audioLabel = "English SUB";
         }
 
-        const resLabel = cachedInfo.resolution;
+        const resLabel = dInfo.resolution;
         const serverName = server.name ? String(server.name) : ("Server " + parsed.accessId.slice(0, 4));
         const hardsubTag = server.hardsub ? " (Hardsub)" : "";
 
@@ -633,7 +621,7 @@ async function resolveFlixCloudServer(server, perCallCache) {
             "Origin": FLIXCLOUD_BASE
         };
 
-        const subs = cachedInfo.embedMeta.subtitles || [];
+        const subs = embedMeta.subtitles || [];
         let primarySub = null;
         for (let i = 0; i < subs.length; i++) {
             if (subs[i].default || (subs[i].language && subs[i].language.toLowerCase().indexOf("english") !== -1)) {
@@ -647,7 +635,7 @@ async function resolveFlixCloudServer(server, perCallCache) {
 
         const streamObj = {
             title: titleParts.join(" | "),
-            streamUrl: cachedInfo.streamUrl,
+            streamUrl: dInfo.streamUrl,
             headers: streamHeaders
         };
         if (primarySub) {
@@ -657,6 +645,7 @@ async function resolveFlixCloudServer(server, perCallCache) {
         return {
             stream: streamObj,
             audioRank: audioRank,
+            serverOrder: getServerOrderRank(serverName),
             serverLang: serverLang,
             subtitles: subs,
             primarySubtitle: primarySub
@@ -757,14 +746,51 @@ async function extractStreamUrl(url) {
             return JSON.stringify(emptyResult);
         }
 
-        // Deduplicate servers by accessId + lang before resolving
-        const dedupedServers = [];
-        const seenServers = {};
+        // Track accessIds present in both SUB and DUB (dual-audio MKVs where Track 0 is Japanese)
+        const accessLangs = {};
         for (let i = 0; i < servers.length; i++) {
             const s = servers[i];
             if (!s || !s.url) continue;
             const p = parseFlixCloudUrl(s.url);
-            const key = (p ? p.accessId : s.url) + "|" + (s.lang || "");
+            if (!p) continue;
+            if (!accessLangs[p.accessId]) accessLangs[p.accessId] = {};
+            const l = (s.lang || "").toLowerCase();
+            if (l === "sub" || l === "s-sub") accessLangs[p.accessId].sub = true;
+            if (l === "dub" || l === "s-dub") accessLangs[p.accessId].dub = true;
+        }
+        const sharedDualIds = {};
+        const accKeys = Object.keys(accessLangs);
+        for (let i = 0; i < accKeys.length; i++) {
+            const ak = accKeys[i];
+            if (accessLangs[ak].sub && accessLangs[ak].dub) {
+                sharedDualIds[ak] = true;
+            }
+        }
+
+        // If caller explicitly passed ?lang=sub or ?lang=dub, filter to that language group
+        let filteredServers = servers;
+        if (params.lang === "sub" || params.lang === "dub") {
+            const wantSub = params.lang === "sub";
+            const langMatched = [];
+            for (let i = 0; i < servers.length; i++) {
+                const s = servers[i];
+                const l = (s && s.lang ? s.lang : "").toLowerCase();
+                if (wantSub && (l === "sub" || l === "s-sub")) langMatched.push(s);
+                else if (!wantSub && (l === "dub" || l === "s-dub")) langMatched.push(s);
+            }
+            if (langMatched.length > 0) {
+                filteredServers = langMatched;
+            }
+        }
+
+        // Deduplicate by serverName + accessId + query + lang so HD-1 and HD-2 are both preserved
+        const dedupedServers = [];
+        const seenServers = {};
+        for (let i = 0; i < filteredServers.length; i++) {
+            const s = filteredServers[i];
+            if (!s || !s.url) continue;
+            const p = parseFlixCloudUrl(s.url);
+            const key = (s.name || "") + "|" + (p ? (p.accessId + p.query) : s.url) + "|" + (s.lang || "");
             if (seenServers[key]) continue;
             seenServers[key] = true;
             dedupedServers.push(s);
@@ -773,7 +799,7 @@ async function extractStreamUrl(url) {
         const perCallCache = {};
         const resolvedEntries = [];
         for (let i = 0; i < dedupedServers.length; i++) {
-            const resolved = await resolveFlixCloudServer(dedupedServers[i], perCallCache);
+            const resolved = await resolveFlixCloudServer(dedupedServers[i], perCallCache, sharedDualIds);
             if (resolved) {
                 resolvedEntries.push(resolved);
             }
@@ -784,9 +810,10 @@ async function extractStreamUrl(url) {
             return JSON.stringify(emptyResult);
         }
 
-        // Order streams: English DUB first (audioRank 0), then English SUB (1), then UNKNOWN (2)
+        // Sort by language group (SUB=0, DUB=1, UNKNOWN=2) then server order (HD-2=0, HD-1=1, H-SUB=2)
         resolvedEntries.sort(function (a, b) {
-            return a.audioRank - b.audioRank;
+            if (a.audioRank !== b.audioRank) return a.audioRank - b.audioRank;
+            return a.serverOrder - b.serverOrder;
         });
 
         const streams = [];
